@@ -10,12 +10,21 @@
 # 3) 二进制本身已自签名
 PATH="$HOME/opt/bin:$PATH"
 export PATH
-# 必须关自动更新：agy 会后台替换二进制，替换后既没打补丁也没签名，
-# 下次启动就是 "Permission denied"（实测踩过一次）
+# 关自动更新（部分版本会无视这个变量，所以启动器还有下面的自愈逻辑）
 AGY_CLI_DISABLE_AUTO_UPDATE=1
 export AGY_CLI_DISABLE_AUTO_UPDATE
 
 BIN="$HOME/opt/agy/agy"
+GOOD="$HOME/opt/agy/agy.good"
+
+# 自愈：agy 的后台自更新会悄悄把二进制换成官方未签名版（跑起来就是
+# "Permission denied"）。发现不可用就从上一次可用的干净副本恢复。
+if [ ! -x "$BIN" ] || ! "$BIN" --version >/dev/null 2>&1; then
+  if [ -x "$GOOD" ]; then
+    cp -f "$GOOD" "$BIN" 2>/dev/null || true
+    chmod +x "$BIN" 2>/dev/null || true
+  fi
+fi
 
 # qemu 兼容层：agy 1.5.30 起原生运行会撞上鸿蒙 seccomp 白名单外的系统调用，
 # 直接 Signal 31（SIGSYS）。放到 qemu-user 下可绕过（代价：启动慢几秒）。

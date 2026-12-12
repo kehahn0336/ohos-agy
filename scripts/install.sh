@@ -105,6 +105,9 @@ PYEOF
   cp "$TMP/agy.signed" "$AGY_DIR/agy.new"
   chmod +x "$AGY_DIR/agy.new"
   mv "$AGY_DIR/agy.new" "$AGY_DIR/agy"
+  # 留一份干净副本：agy 的后台自更新会把 agy 换成未签名版（Permission denied），
+  # 启动器检测到不可用时会从这里自愈
+  cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.good"
   "$RM" -rf "$TMP"
 fi
 
