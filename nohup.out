@@ -1,0 +1,6 @@
+port 17890 already in use — bridge is probably already running
+port 17890 already in use — bridge is probably already running
+hdc-bridge listening on 127.0.0.1:17890
+allowlist: hdc / hdc-sys / devecocli / loh / strings / readelf / file / ls
+hdc-bridge listening on 127.0.0.1:17890
+allowlist: hdc / hdc-sys / devecocli / loh / strings / readelf / file / ls
