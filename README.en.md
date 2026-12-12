@@ -164,7 +164,7 @@ ohos-agy/
 
 `repatch.py` locates patch points by string search rather than fixed offsets, so new builds usually just work. Only combinations actually exercised are listed.
 
-> 1.5.30 hits a syscall outside HarmonyOS' seccomp allowlist and dies with `Signal 31` (SIGSYS) natively. Stay on 1.5.28, or run it under `qemu-aarch64` (`AGY_USE_QEMU=1`).
+> 1.5.30 uses a syscall outside HarmonyOS' seccomp allowlist and dies with `Signal 31` (SIGSYS) natively. This is **not an upstream bug** — the call is perfectly legal on Linux; the allowlist here is simply narrower. It's a porting-layer compatibility gap, so it has to be absorbed on our side: stay on 1.5.28, or run under `qemu-aarch64` (`AGY_USE_QEMU=1`).
 
 | agy version | Auto-located patch | Chat / file I/O | Shell commands | HAP build |
 |---|---|---|---|---|

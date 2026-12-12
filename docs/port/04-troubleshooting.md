@@ -12,7 +12,7 @@
 | `缺少 binary-sign-tool`（安装脚本直接退出） | 1 | **系统 OTA 后 `/data/service/hnp/bin` 被重写**，工具被移除（2026-11-26 实测） | **工具没消失，搬到了 SDK 里**：`/data/service/hnp/hmos-clt.org/*/sdk/default/openharmony/toolchains/lib/binary-sign-tool`（脚本已自动发现）；也可 `BINARY_SIGN_TOOL=/path bash scripts/install.sh --force`。注意别拷到 `~/opt/bin`，该工具自身未签名，出了 SDK 目录就 `Operation not permitted` |
 | `timeout: exec ...: Operation not permitted` | 126 | 二进制放在 `/tmp` 下 | 移到 `$HOME/**` 再执行 |
 | `exec format error` | 126 | 架构不对（下了 x86 版） | 用 `linux_arm64_musl` manifest |
-| `Signal 31 (core dumped)` / 退出码 159 | 159 | agy ≥ **1.5.30** 走了鸿蒙 seccomp 白名单外的系统调用（原生必崩，`--sandbox=false` 也无效） | ① 回滚到 1.5.28（`cp ~/opt/agy/agy.*.old ~/opt/agy/agy`）② `AGY_USE_QEMU=1 agy ...`，需 `~/opt/bin/qemu-aarch64`（启动慢几秒，功能正常） |
+| `Signal 31 (core dumped)` / 退出码 159 | 159 | agy ≥ **1.5.30** 用到了鸿蒙 seccomp 白名单外的系统调用（该调用在标准 Linux 上合法，问题在移植层，不是上游 bug；`--sandbox=false` 也无效） | ① 回滚到 1.5.28（`cp ~/opt/agy/agy.*.old ~/opt/agy/agy`）② `AGY_USE_QEMU=1 agy ...`，需 `~/opt/bin/qemu-aarch64`（启动慢几秒，功能正常） |
 | `Eligibility check failed ... EOF` | 1 | 网络到 `*.googleapis.com` 抖动 | 直接重试，与移植无关 |
 | 命令“执行了”但无输出 | 0 | headless 下工具被软拒绝 | 确认带了 `--dangerously-skip-permissions` |
 | `No auth type is selected` / `Please sign in` | 1 | 未登录 | 跑一次 `agy`（不加参数），浏览器授权后把 code 粘回终端 |
