@@ -11,6 +11,10 @@
 
 > **状态：可用。** 2026-11-22 实测（HarmonyOS PC / aarch64 / HongMeng Kernel 1.13.0 / agy **1.5.14**；1.5.13 亦验证过）：
 > 对话、读写文件、执行 shell、全量构建 HAP 全部通过。
+>
+> 2026-12-13 补测 **1.5.30**：打完 `patch-ns-clone.py` 后**原生可用**（`--version` / `-p ping` / `-p 1+1` /
+> `models` / `usage` 全部 rc=0）。1.5.30 的终端沙箱探测改成启动时无条件执行，`--dangerously-skip-permissions`
+> 不再能绕开 —— 详见 [02](docs/port/02-seccomp-namespace.md)。
 
 ```sh
 cd ~/project/ohos-agy
@@ -36,7 +40,7 @@ agy --version      # 1.5.14
 | # | 阻塞点 | 现象 | 解法 |
 |---|---|---|---|
 | 1 | glibc 内核版本检查 | `FATAL: kernel too old`，退出码 134（SIGABRT） | NOP 掉两处条件分支 → [01](docs/port/01-kernel-too-old.md) |
-| 2 | 终端沙箱用命名空间 | 执行命令瞬间 SIGSYS（rc=159），进程被杀 | `--dangerously-skip-permissions` 跳过沙箱 → [02](docs/port/02-seccomp-namespace.md) |
+| 2 | 终端沙箱用命名空间 | 启动即 SIGSYS（rc=159），进程被杀 | `patch-ns-clone.py` 把那次 `clone(CLONE_NEW*)` 中和成 ENOSYS，让 agy 走自带的降级分支 → [02](docs/port/02-seccomp-namespace.md) |
 | 3 | 默认 shell 在 HAP bundle 里 | `fork/exec .../bundle/.../bash: permission denied` | 自签名 bash 放 `~/opt/bin` 并前置 PATH → [03](docs/port/03-bash-exec-denied.md) |
 
 三条缺一不可。装完之后：
@@ -73,19 +77,21 @@ $ agy -p "在 app 目录执行一次构建（assembleHap），把结果告诉我
 bash scripts/install.sh             # 幂等；已安装会跳过下载
 bash scripts/check-update.sh        # 只查有没有新版（不改动任何文件）
 bash scripts/install.sh --force     # 升级：下载最新版并重新打补丁+签名
-bash scripts/verify.sh           # 五项本地自检
+bash scripts/verify.sh           # 六项本地自检
 ```
 
 `install.sh` 依次做：
 
 1. 按 manifest 拉 `linux_arm64_musl` 版 agy，校验 SHA-512
 2. `scripts/repatch.py` 定位并 NOP 掉内核版本检查（不写死偏移，换版本可用）
-3. `binary-sign-tool -selfSign 1` 自签名（鸿蒙要求所有 ELF 带签名）
-4. 复制并签名一份 bash 到 `~/opt/bin/bash`
-5. 生成启动器 `~/opt/bin/agy`
-6. 往 `~/.zshrc` 追加 PATH（已有则跳过）
+3. `scripts/patch-ns-clone.py` 中和终端沙箱探测里的 `clone(CLONE_NEW*)`（同样不写死偏移）
+4. `binary-sign-tool -selfSign 1` 自签名（鸿蒙要求所有 ELF 带签名）
+5. 冒烟测试（不耗额度），失败自动回滚到上一版
+6. 复制并签名一份 bash 到 `~/opt/bin/bash`
+7. 生成启动器 `~/opt/bin/agy`，往 `~/.zshrc` 追加 PATH（已有则跳过）
 
 依赖：`curl`、`tar`、`python3`、`binary-sign-tool`（后两个鸿蒙 PC 自带）。
+两个补丁器都是**纯 Python**（连 NDK 都不需要），按指令模式/字符串定位，不写死偏移。
 
 ### 升级：自带冒烟测试与回滚
 
@@ -129,9 +135,9 @@ BINARY_SIGN_TOOL=/path/to/binary-sign-tool bash scripts/install.sh --force
 
 | 项 | 状态 |
 |---|---|
-| 沙箱隔离 | **不可用**。鸿蒙对 `clone(CLONE_NEW*)` 直接 SIGSYS，没有降级机会 |
-| 工具确认 | **全部免确认**（同一个开关控制，无法只关沙箱、保留确认） |
-| 自动更新 | **必须关闭**（启动器已设 `AGY_CLI_DISABLE_AUTO_UPDATE=1`）。否则后台更新会替换成未签名二进制，下次启动直接 `Permission denied`（126） |
+| 沙箱隔离 | **不可用**。鸿蒙对 `clone(CLONE_NEW*)` 是 `SECCOMP_RET_KILL_PROCESS`（杀进程，不返回错误），agy 的降级分支拿不到错误码。`patch-ns-clone.py` 让它拿到 ENOSYS，agy 就走"本机没有 OS 沙箱"的降级路径 |
+| 工具确认 | **全部免确认**（`--dangerously-skip-permissions`，同一个开关控制，无法只关沙箱、保留确认） |
+| 自动更新 | **必须关闭**（启动器已设 `AGY_CLI_DISABLE_AUTO_UPDATE=1`）。否则后台更新会替换成**未签名且动态链接**的二进制：未签名 → `Permission denied`（126）；动态链接 → 沙箱里找不到 `ld-musl-aarch64.so.1`，`exec` 直接 `No such file or directory`（127） |
 | 平台判定 | 不影响。agy 是 Go 静态二进制，`GOOS=linux` 本来就对 |
 | 网络 | 需能连 `*.googleapis.com`；国内网络偶发 `EOF`，重试即可 |
 | 架构 | 仅 aarch64（鸿蒙 PC / 2in1） |
@@ -160,7 +166,8 @@ ohos-agy/
 │   ├── install.sh
 │   ├── check-update.sh
 │   ├── verify.sh
-│   ├── repatch.py            # 按字符串自动定位补丁点
+│   ├── repatch.py            # 按字符串自动定位：NOP 掉内核版本检查
+│   ├── patch-ns-clone.py     # 按指令模式自动定位：中和 clone(CLONE_NEW*)
 │   └── probe_seccomp.py      # 枚举本机被 seccomp 拦截的 syscall
 ├── templates/
 │   ├── agy.launcher.sh
@@ -174,14 +181,21 @@ ohos-agy/
 
 ## 版本兼容性
 
-`repatch.py` 按字符串定位补丁点，不依赖固定偏移，因此新版通常能直接适配；下表只记录**实际跑过**的组合。
+两个补丁器都按字符串/指令模式定位补丁点，不依赖固定偏移，因此新版通常能直接适配；
+下表只记录**实际跑过**的组合。
 
-> 1.5.30 起用到了鸿蒙 seccomp 白名单外的系统调用，原生启动即 `Signal 31`（SIGSYS）。这**不是上游的 bug**——它在正常 Linux 上完全合法，是鸿蒙这边的白名单更窄，属于移植层的兼容缺口，只能由我们兜住：暂用 1.5.28，或在 `qemu-aarch64` 下运行。
+> 1.5.30 起 agy 会在启动时**无条件**探测 OS 终端沙箱（1.5.28 没有这条路径），Linux 上靠
+> unprivileged user namespace → `clone(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWUTS|…)`
+> 被鸿蒙沙箱 `SECCOMP_RET_KILL_PROCESS` 直接杀掉（rc=159，`--dangerously-skip-permissions`
+> / `--sandbox=false` / `enableTerminalSandbox:false` 都拦不住）。这**不是上游的 bug**——
+> 它在正常 Linux 上完全合法，是鸿蒙这边的策略更窄，属于移植层的兼容缺口，由
+> `patch-ns-clone.py` 兜住：把那次 clone 的 syscall 号换成未知号，让内核返回 ENOSYS，
+> agy 就能走它自带的 "Terminal sandbox unavailable" 降级分支。
 
 | agy 版本 | 补丁自动定位 | 对话 / 读写 | 执行命令 | 构建 HAP |
 |---|---|---|---|---|
-| **1.5.30** | — | ❌ 原生 SIGSYS（qemu 下可用） | ❌ | — |
-| **1.5.28** | — | ✅ | ✅ | 未复测 |
+| **1.5.30** | ✅（13 个站点） | ✅ 原生 | ✅ | 未复测 |
+| **1.5.28** | ✅（13 个站点） | ✅ | ✅ | 未复测 |
 | **1.5.18** | ✅ | ✅ | ✅ | 未复测 |
 | **1.5.14** | ✅ | ✅ | ✅ | 未复测（命令执行已测） |
 | **1.5.13** | ✅ | ✅ | ✅ | ✅ `clean` 5.6s + `build` 18.1s |
@@ -201,7 +215,10 @@ ohos-agy/
 未测试。沙箱限制和 PC 一致，理论上可行，但没有设备验过，别当承诺。
 
 **为什么必须关掉沙箱？**
-鸿蒙内核对 `clone(CLONE_NEW*)` 直接发 SIGSYS 杀进程，agy 的降级逻辑拿不到错误码，只能整个跳过沙箱。
+鸿蒙对 `clone(CLONE_NEW*)` 是 `SECCOMP_RET_KILL_PROCESS` —— 直接杀进程，不返回错误码，
+agy 的降级逻辑拿不到错误码。`patch-ns-clone.py` 把那次 clone 的 syscall 号换成未知号，
+让内核返回 ENOSYS，agy 就能正常走"本机没有 OS 沙箱"的降级分支（它自己会打
+`Terminal sandbox unavailable` 日志然后继续跑）。
 
 **会被 Google 封号吗？**
 不会。用的是你本人账号、官方端点和官方 CLI，行为与官方版本一致，只是二进制被打了补丁。

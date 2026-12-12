@@ -60,7 +60,22 @@ else
   warn "没有 llvm-objdump，跳过"
 fi
 
-echo "[5] 登录态"
+echo "[5] 命名空间 clone 中和"
+if "$PY" - "$AGY" <<'PYEOF'
+import sys
+try:
+    with open(sys.argv[1], 'rb') as f:
+        sys.exit(0 if b"OHOS-AGY-NS-CLONE-NEUTRAL" in f.read() else 1)
+except OSError:
+    sys.exit(2)
+PYEOF
+then
+  ok "已中和（找到 marker）"
+else
+  warn "没有 marker —— agy >= 1.5.30 原生 -p 会 rc=159；重跑 bash scripts/install.sh --force"
+fi
+
+echo "[6] 登录态"
 if [ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
   ok "存在 OAuth token"
 else

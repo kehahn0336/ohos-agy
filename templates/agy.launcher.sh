@@ -5,8 +5,10 @@
 # 三点缺一不可：
 # 1) ~/opt/bin 前置到 PATH —— agy 用 LookPath("bash")，鸿蒙 bundle 里的 bash
 #    对第三方 ELF 是 exec 拒绝的，必须命中这里自签名的 bash
-# 2) --dangerously-skip-permissions —— 不加会进命名空间沙箱，鸿蒙对
-#    clone(CLONE_NEW*) 直接 SIGSYS 杀进程
+# 2) --dangerously-skip-permissions —— 不加的话 headless 下工具调用会被软拒绝。
+#    注意：1.5.28 起它还能顺带跳过命名空间沙箱，1.5.30 起不行了 —— 沙箱可用性
+#    探测改成启动时无条件执行（store.go），得靠 install.sh 打的
+#    patch-ns-clone.py 中和，否则原生 -p 直接 rc=159
 # 3) 二进制本身已自签名
 PATH="$HOME/opt/bin:$PATH"
 export PATH
@@ -26,8 +28,9 @@ if [ ! -x "$BIN" ] || ! "$BIN" --version >/dev/null 2>&1; then
   fi
 fi
 
-# qemu 兼容层：agy 1.5.30 起原生运行会撞上鸿蒙 seccomp 白名单外的系统调用，
-# 直接 Signal 31（SIGSYS）。放到 qemu-user 下可绕过（代价：启动慢几秒）。
+# qemu 兼容层：兜底用。装好 patch-ns-clone.py 之后 1.5.30 原生就能跑，一般用不到；
+# 万一新版换了个我们没覆盖的沙箱路径、原生又撞上 SIGSYS，可以临时走这里
+# （qemu-user 不把 namespace clone 转发给宿主内核，所以绕得过去）。
 #   AGY_USE_QEMU=1 agy ...
 if [ "${AGY_USE_QEMU:-0}" = "1" ]; then
   if [ -x "$HOME/opt/bin/qemu-aarch64" ]; then

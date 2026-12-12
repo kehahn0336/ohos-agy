@@ -9,6 +9,11 @@
 > Not affiliated with Google. Ships no Google binaries; `install.sh` downloads them from Google's own release endpoint.
 
 > **Status: working.** Tested 2026-11-22 on HarmonyOS PC / aarch64 / HongMeng Kernel 1.13.0 with agy **1.5.14** (1.5.13 also verified).
+>
+> Re-tested 2026-12-13 with **1.5.30**: **runs natively** once `patch-ns-clone.py` is applied
+> (`--version` / `-p ping` / `-p 1+1` / `models` / `usage` all rc=0). 1.5.30 made the terminal-sandbox
+> availability probe unconditional at startup, so `--dangerously-skip-permissions` no longer avoids it —
+> see [02](docs/port/02-seccomp-namespace.md).
 
 ```sh
 cd ~/project/ohos-agy
@@ -34,7 +39,7 @@ agy --version      # 1.5.14
 | # | Blocker | Symptom | Fix |
 |---|---|---|---|
 | 1 | glibc kernel-version check | `FATAL: kernel too old`, exit code 134 (SIGABRT) | NOP two conditional branches → [01](docs/port/01-kernel-too-old.md) |
-| 2 | Terminal sandbox uses namespaces | SIGSYS (rc=159) the moment a command runs; process killed | `--dangerously-skip-permissions` skips the sandbox → [02](docs/port/02-seccomp-namespace.md) |
+| 2 | Terminal sandbox uses namespaces | SIGSYS (rc=159) at startup; process killed | `patch-ns-clone.py` neutralises that `clone(CLONE_NEW*)` into ENOSYS so agy takes its own fallback branch → [02](docs/port/02-seccomp-namespace.md) |
 | 3 | Default shell lives inside the HAP bundle | `fork/exec .../bundle/.../bash: permission denied` | Self-signed bash in `~/opt/bin`, prepended to PATH → [03](docs/port/03-bash-exec-denied.md) |
 
 All three are required. Once installed:
@@ -71,19 +76,22 @@ artifact: app/entry/build/default/outputs/default/entry-default-signed.hap (261 
 bash scripts/install.sh             # idempotent; skips download if already installed
 bash scripts/check-update.sh        # check for a newer build only (touches nothing)
 bash scripts/install.sh --force     # upgrade: download, patch, sign again
-bash scripts/verify.sh              # five local self-checks
+bash scripts/verify.sh              # six local self-checks
 ```
 
 `install.sh` does the following:
 
 1. Downloads the `linux_arm64_musl` build via its manifest and verifies SHA-512
 2. Runs `scripts/repatch.py` to locate and NOP the kernel-version checks (no hard-coded offsets)
-3. Self-signs with `binary-sign-tool -selfSign 1` (HarmonyOS requires a signature on every ELF)
-4. Copies and signs a `bash` into `~/opt/bin/bash`
-5. Generates the launcher `~/opt/bin/agy`
-6. Appends the PATH entry to `~/.zshrc` (skipped if already present)
+3. Runs `scripts/patch-ns-clone.py` to neutralise the terminal-sandbox probe's `clone(CLONE_NEW*)` (also offset-free)
+4. Self-signs with `binary-sign-tool -selfSign 1` (HarmonyOS requires a signature on every ELF)
+5. Runs a quota-free smoke test; rolls back automatically if it fails
+6. Copies and signs a `bash` into `~/opt/bin/bash`
+7. Generates the launcher `~/opt/bin/agy` and appends the PATH entry to `~/.zshrc` (skipped if already present)
 
 Dependencies: `curl`, `tar`, `python3`, `binary-sign-tool` (the last two ship with HarmonyOS PC).
+Both patchers are **pure Python** (no NDK needed) and locate their patch sites by string / instruction
+pattern rather than fixed offsets.
 
 ### Upgrades: built-in smoke test and rollback
 
@@ -127,9 +135,9 @@ Note: the copy under `/data/service/hnp` only runs because that directory is tru
 
 | Item | Status |
 |---|---|
-| Sandbox isolation | **Unavailable.** HarmonyOS kills the process with SIGSYS on `clone(CLONE_NEW*)`; there is no fallback path |
-| Tool confirmation | **Fully auto-approved** (same switch controls both; you cannot keep confirmations and drop the sandbox) |
-| Auto-update | **Must stay off** (the launcher sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`). Otherwise the background updater replaces the binary with an unsigned one and the next start fails with `Permission denied` (126) |
+| Sandbox isolation | **Unavailable.** HarmonyOS answers `clone(CLONE_NEW*)` with `SECCOMP_RET_KILL_PROCESS` — it kills the process instead of returning an error, so agy's fallback never runs. `patch-ns-clone.py` makes it receive ENOSYS, and agy then takes its "this host has no OS sandbox" path |
+| Tool confirmation | **Fully auto-approved** (`--dangerously-skip-permissions`; same switch controls both, you cannot keep confirmations and drop the sandbox) |
+| Auto-update | **Must stay off** (the launcher sets `AGY_CLI_DISABLE_AUTO_UPDATE=1`). The background updater ships an **unsigned, dynamically linked** binary: unsigned → `Permission denied` (126); dynamically linked → `ld-musl-aarch64.so.1` is unreachable inside the app sandbox, so `exec` fails with `No such file or directory` (127) |
 | Platform detection | Not an issue. `agy` is a static Go binary; `GOOS=linux` is already correct |
 | Network | Requires reachability of `*.googleapis.com`; occasional `EOF` on some networks, just retry |
 | Architecture | aarch64 only (HarmonyOS PC / 2in1) |
@@ -159,7 +167,8 @@ ohos-agy/
 │   ├── install.sh
 │   ├── check-update.sh
 │   ├── verify.sh
-│   ├── repatch.py            # locates patch points by string search
+│   ├── repatch.py            # locates patch points by string search: NOP the kernel-version check
+│   ├── patch-ns-clone.py     # locates patch points by instruction pattern: neutralise clone(CLONE_NEW*)
 │   └── probe_seccomp.py      # enumerates syscalls blocked by seccomp
 ├── templates/
 │   ├── agy.launcher.sh
@@ -175,14 +184,14 @@ ohos-agy/
 
 ## Version compatibility
 
-`repatch.py` locates patch points by string search rather than fixed offsets, so new builds usually just work. Only combinations actually exercised are listed.
+Both patchers locate their patch points by string / instruction pattern rather than fixed offsets, so new builds usually just work. Only combinations actually exercised are listed.
 
-> 1.5.30 uses a syscall outside HarmonyOS' seccomp allowlist and dies with `Signal 31` (SIGSYS) natively. This is **not an upstream bug** — the call is perfectly legal on Linux; the allowlist here is simply narrower. It's a porting-layer compatibility gap, so it has to be absorbed on our side: stay on 1.5.28, or run under `qemu-aarch64` (`AGY_USE_QEMU=1`).
+> From 1.5.30 agy probes OS terminal-sandbox availability **unconditionally at startup** (1.5.28 has no such path). On Linux that means unprivileged user namespaces → `clone(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWUTS|…)`, which HarmonyOS answers with `SECCOMP_RET_KILL_PROCESS` (rc=159; `--dangerously-skip-permissions` / `--sandbox=false` / `enableTerminalSandbox:false` all fail to prevent it). This is **not an upstream bug** — the call is perfectly legal on Linux; the policy here is simply narrower. `patch-ns-clone.py` absorbs it: it swaps that clone's syscall number for an unknown one so the kernel returns ENOSYS, and agy takes its own "Terminal sandbox unavailable" fallback branch.
 
 | agy version | Auto-located patch | Chat / file I/O | Shell commands | HAP build |
 |---|---|---|---|---|
-| **1.5.30** | — | ❌ native SIGSYS (works under qemu) | ❌ | — |
-| **1.5.28** | — | ✅ | ✅ | not re-tested |
+| **1.5.30** | ✅ (13 sites) | ✅ native | ✅ | not re-tested |
+| **1.5.28** | ✅ (13 sites) | ✅ | ✅ | not re-tested |
 | **1.5.18** | ✅ | ✅ | ✅ | not re-tested |
 | **1.5.14** | ✅ | ✅ | ✅ | not re-tested (commands verified) |
 | **1.5.13** | ✅ | ✅ | ✅ | ✅ `clean` 5.6s + `build` 18.1s |
@@ -202,7 +211,7 @@ Verified in detail (1.5.13 / nextPDF):
 Untested. The sandbox restriction is the same as on PC, so it should in principle — but no device was tried. Don't treat it as a promise.
 
 **Why must the sandbox be disabled?**
-The HarmonyOS kernel replies to `clone(CLONE_NEW*)` with SIGSYS and kills the process. `agy`'s fallback logic never gets an error code to react to, so the sandbox has to be skipped entirely.
+HarmonyOS answers `clone(CLONE_NEW*)` with `SECCOMP_RET_KILL_PROCESS` — it kills the process instead of returning an error code, so `agy`'s fallback logic never gets anything to react to. `patch-ns-clone.py` swaps that clone's syscall number for an unknown one so the kernel returns ENOSYS, and agy then takes its "this host has no OS sandbox" branch (it logs `Terminal sandbox unavailable` and keeps running).
 
 **Can Google ban my account for this?**
 No. You use your own account, Google's own endpoints and the official CLI. Behaviour is identical to an unpatched install; only the binary is patched.

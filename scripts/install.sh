@@ -73,7 +73,7 @@ if [ -x "$AGY_DIR/agy" ] && [ "$FORCE" != "--force" ]; then
   say "已存在 $AGY_DIR/agy（$("$AGY_DIR/agy" --version 2>/dev/null || echo '?')）"
   echo "要覆盖重装请加 --force"
 else
-  say "1/6 查询最新版本"
+  say "1/7 查询最新版本"
   TMP=$(mktemp -d 2>/dev/null || echo "$HOME/.cache/agy-install")
   mkdir -p "$TMP"
   curl -fsSL "$BASE/manifests/$PLATFORM.json" -o "$TMP/manifest.json"
@@ -82,7 +82,7 @@ else
   SHA=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha512"])' "$TMP/manifest.json")
   echo "    version=$VERSION"
 
-  say "2/6 下载并校验"
+  say "2/7 下载并校验"
   curl -fL --retry 3 -o "$TMP/agy.tar.gz" "$URL"
   ACTUAL=$("$PY" - "$TMP/agy.tar.gz" <<'PYEOF'
 import hashlib,sys
@@ -96,11 +96,28 @@ PYEOF
   [ "$ACTUAL" = "$SHA" ] || { echo "校验失败，放弃安装" >&2; exit 1; }
   tar -xzf "$TMP/agy.tar.gz" -C "$TMP" antigravity
 
-  say "3/6 打内核版本补丁"
+  say "3/7 打内核版本补丁"
   "$PY" "$HERE/repatch.py" "$TMP/antigravity" "$TMP/agy.patched"
 
-  say "4/6 自签名"
-  "$SIGN" sign -inFile "$TMP/agy.patched" -outFile "$TMP/agy.signed" -selfSign "1" >/dev/null
+  # agy >= 1.5.30 启动时会无条件探测 OS 终端沙箱，Linux 上靠 unprivileged user
+  # namespace，于是发 clone(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWUTS|...)。
+  # 鸿蒙沙箱对「创建 namespace」是 SECCOMP_RET_KILL_PROCESS —— 直接杀进程、不投递
+  # 信号，agy 的降级分支（Terminal sandbox unavailable）没机会跑 → rc=159。
+  # 这里把那次 clone 的 syscall 号换成未知号 1000，让内核返回 ENOSYS，agy 就能
+  # 正常走降级路径。1.5.28 没有这条探测路径，打了也无害。
+  say "4/7 中和命名空间 clone（终端沙箱探测）"
+  set +e
+  "$PY" "$HERE/patch-ns-clone.py" "$TMP/agy.patched" "$TMP/agy.ns"
+  NS_RC=$?
+  set -e
+  case "$NS_RC" in
+    0) ;;
+    3) echo "    警告：没找到可中和的 clone 站点（该版本可能不需要）；冒烟失败会自动回滚" >&2 ;;
+    *) echo "    patch-ns-clone.py 出错（rc=$NS_RC），放弃安装" >&2; exit 1 ;;
+  esac
+
+  say "5/7 自签名"
+  "$SIGN" sign -inFile "$TMP/agy.ns" -outFile "$TMP/agy.signed" -selfSign "1" >/dev/null
   mkdir -p "$AGY_DIR"
   # 备份当前可用版本，冒烟失败时回滚
   [ -x "$AGY_DIR/agy" ] && cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.prev"
@@ -111,7 +128,8 @@ PYEOF
   # 冒烟测试：用不存在的模型走一遍会话初始化 —— 不会真的调模型（不耗额度），
   # 但足以触发"遇到 seccomp 白名单外调用就 SIGSYS"这类平台兼容问题。
   #   rc 159 = SIGSYS，rc 126 = 没签名/不可执行 → 判定新版本不可用
-  say "4.5/6 冒烟测试（不耗额度）"
+  # 假模型会让 agy 以 rc=1 报 "invalid model selection"，那属于正常。
+  say "5.5/7 冒烟测试（不耗额度）"
   set +e
   "$AGY_DIR/agy" -p "ping" --model __ohos_smoke__ >/dev/null 2>&1
   RC=$?
@@ -137,7 +155,7 @@ PYEOF
   "$RM" -rf "$TMP"
 fi
 
-say "5/6 准备自签名 bash"
+say "6/7 准备自签名 bash"
 mkdir -p "$BIN_DIR"
 BASH_SRC=""
 for c in /data/service/hnp/bin/bash "$HOME/.harmonybrew/bin/bash" /bin/bash /usr/bin/bash; do
@@ -159,7 +177,7 @@ else
   fi
 fi
 
-say "6/6 安装启动器"
+say "7/7 安装启动器"
 cp "$ROOT/templates/agy.launcher.sh" "$BIN_DIR/agy"
 chmod +x "$BIN_DIR/agy"
 
