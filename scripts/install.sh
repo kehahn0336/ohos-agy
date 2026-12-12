@@ -102,12 +102,38 @@ PYEOF
   say "4/6 自签名"
   "$SIGN" sign -inFile "$TMP/agy.patched" -outFile "$TMP/agy.signed" -selfSign "1" >/dev/null
   mkdir -p "$AGY_DIR"
+  # 备份当前可用版本，冒烟失败时回滚
+  [ -x "$AGY_DIR/agy" ] && cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.prev"
   cp "$TMP/agy.signed" "$AGY_DIR/agy.new"
   chmod +x "$AGY_DIR/agy.new"
   mv "$AGY_DIR/agy.new" "$AGY_DIR/agy"
-  # 留一份干净副本：agy 的后台自更新会把 agy 换成未签名版（Permission denied），
-  # 启动器检测到不可用时会从这里自愈
-  cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.good"
+
+  # 冒烟测试：用不存在的模型走一遍会话初始化 —— 不会真的调模型（不耗额度），
+  # 但足以触发"遇到 seccomp 白名单外调用就 SIGSYS"这类平台兼容问题。
+  #   rc 159 = SIGSYS，rc 126 = 没签名/不可执行 → 判定新版本不可用
+  say "4.5/6 冒烟测试（不耗额度）"
+  set +e
+  "$AGY_DIR/agy" -p "ping" --model __ohos_smoke__ >/dev/null 2>&1
+  RC=$?
+  set -e
+  case "$RC" in
+    159|126)
+      echo "    冒烟失败：rc=$RC（159=SIGSYS 撞 seccomp，126=未签名）" >&2
+      if [ -f "$AGY_DIR/agy.prev" ]; then
+        mv -f "$AGY_DIR/agy.prev" "$AGY_DIR/agy"
+        echo "    已回滚到上一个可用版本：$("$AGY_DIR/agy" --version 2>/dev/null || echo '?')" >&2
+      else
+        echo "    没有可回滚的旧版本" >&2
+      fi
+      "$RM" -rf "$TMP"
+      exit 1
+      ;;
+    *)
+      cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.good"
+      [ -f "$AGY_DIR/agy.prev" ] && "$RM" -f "$AGY_DIR/agy.prev"
+      echo "    OK（rc=$RC）"
+      ;;
+  esac
   "$RM" -rf "$TMP"
 fi
 

@@ -87,6 +87,19 @@ bash scripts/verify.sh           # 五项本地自检
 
 依赖：`curl`、`tar`、`python3`、`binary-sign-tool`（后两个鸿蒙 PC 自带）。
 
+### 升级：自带冒烟测试与回滚
+
+`install.sh` 装完会立刻做一次**不耗额度**的冒烟测试（`-p ping --model __ohos_smoke__`，
+用不存在的模型走一遍会话初始化，不会真的请求模型）：
+
+| rc | 含义 | 处理 |
+|---|---|---|
+| 159 | SIGSYS，撞上鸿蒙 seccomp 白名单 | 自动回滚到上一版并退出 1 |
+| 126 | 未签名 / 不可执行 | 同上 |
+| 其他 | 正常 | 保留新版本，刷新 `agy.good` |
+
+所以升级不会把能用的版本弄坏：坏版本进不了 `~/opt/agy/agy`。
+
 ### 关于 binary-sign-tool
 
 鸿蒙要求所有 ELF 带签名，`install.sh` 会自动在下列位置查找签名器：

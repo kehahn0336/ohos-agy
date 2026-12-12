@@ -85,6 +85,19 @@ bash scripts/verify.sh              # five local self-checks
 
 Dependencies: `curl`, `tar`, `python3`, `binary-sign-tool` (the last two ship with HarmonyOS PC).
 
+### Upgrades: built-in smoke test and rollback
+
+After installing, `install.sh` runs a **quota-free** smoke test
+(`-p ping --model __ohos_smoke__` — an invalid model, so the session initializes but no request is sent):
+
+| rc | Meaning | Action |
+|---|---|---|
+| 159 | SIGSYS — hit HarmonyOS' seccomp allowlist | auto-rollback to the previous build, exit 1 |
+| 126 | unsigned / not executable | same |
+| other | OK | keep the new build, refresh `agy.good` |
+
+A broken release can never replace a working one in `~/opt/agy/agy`.
+
 ### About binary-sign-tool
 
 HarmonyOS requires every ELF to be signed. `install.sh` looks for the signer in this order:
