@@ -92,9 +92,17 @@ else
   mkdir -p "$TMP"
   LAST_CODE=""
   for P in $PLATFORMS; do
-    CODE=$(curl -sS -o "$TMP/manifest.json" -w '%{http_code}' --max-time 20 \
-        "$BASE/manifests/$P.json" 2>/dev/null) || {
-      echo "    连不上发布端点（网络问题）" >&2; exit 1; }
+    CODE=""
+    TRY=1
+    while [ "$TRY" -le 3 ]; do
+      CODE=$(curl -sS -o "$TMP/manifest.json" -w '%{http_code}' --max-time 20 \
+          "$BASE/manifests/$P.json" 2>/dev/null) && break
+      CODE=""
+      [ "$TRY" -lt 3 ] && sleep 2
+      TRY=$((TRY + 1))
+    done
+    if [ -z "$CODE" ]; then
+      echo "    连不上发布端点（网络问题，已重试 3 次）" >&2; exit 1; fi
     LAST_CODE=$CODE
     if [ "$CODE" = "200" ]; then PLATFORM=$P; break; fi
   done
@@ -107,7 +115,7 @@ else
   echo "    version=$VERSION  platform=$PLATFORM"
 
   say "2/7 下载并校验"
-  curl -fL --retry 3 -o "$TMP/agy.tar.gz" "$URL"
+  curl -fL --retry 4 --retry-all-errors --retry-delay 2 -o "$TMP/agy.tar.gz" "$URL"
   ACTUAL=$("$PY" - "$TMP/agy.tar.gz" <<'PYEOF'
 import hashlib,sys
 h=hashlib.sha512()
@@ -168,7 +176,7 @@ PYEOF
     #   - patch-glibc.py：ld.so 的 mmap 包装改成「匿名内存 + 拷贝 + mprotect」垫片；
     #                     rseq(293)（seccomp 黑名单）假成功
     say "2.6/7 取 glibc 运行时（Debian bookworm arm64）"
-    curl -fsSL --retry 3 -o "$TMP/libc6.deb" "$GLIBC_URL"
+    curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 -o "$TMP/libc6.deb" "$GLIBC_URL"
     "$PY" "$HERE/fetch-glibc.py" "$TMP/libc6.deb" "$TMP/glibc"
     "$PY" "$HERE/patch-glibc.py" \
       "$TMP/glibc/ld-linux-aarch64.so.1" "$TMP/glibc/libc.so.6" \

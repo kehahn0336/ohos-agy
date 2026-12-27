@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: MIT
 # 安装后自检：不联网、不花钱，只查本地状态
 set -u
+# 直接跑 $AGY 时别忘了禁自更新（否则 1.6.1 的后台更新器会把二进制换成未签名 1.6.4）
+AGY_CLI_DISABLE_AUTO_UPDATE=1
+export AGY_CLI_DISABLE_AUTO_UPDATE
 
 AGY="$HOME/opt/agy/agy"
 GLIBC="$HOME/opt/agy/glibc"
