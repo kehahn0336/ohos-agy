@@ -40,7 +40,10 @@ SIGN=$(find_signer || true)
 RM=/usr/bin/rm
 [ -x "$RM" ] || RM=rm
 BASE="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
-PLATFORM="linux_arm64_musl"
+# 2026-12 上游把 Linux 构建的 platform 名从 linux_arm64_musl 改成 linux_arm64
+# （同时把构建从静态 musl 换成了动态 glibc，见 docs/port/04）。两个都试，优先新的。
+PLATFORMS="linux_arm64 linux_arm64_musl"
+PLATFORM=""
 
 say() { printf '\033[1m==> %s\033[0m\n' "$1"; }
 
@@ -76,11 +79,21 @@ else
   say "1/7 查询最新版本"
   TMP=$(mktemp -d 2>/dev/null || echo "$HOME/.cache/agy-install")
   mkdir -p "$TMP"
-  curl -fsSL "$BASE/manifests/$PLATFORM.json" -o "$TMP/manifest.json"
+  LAST_CODE=""
+  for P in $PLATFORMS; do
+    CODE=$(curl -sS -o "$TMP/manifest.json" -w '%{http_code}' --max-time 20 \
+        "$BASE/manifests/$P.json" 2>/dev/null) || {
+      echo "    连不上发布端点（网络问题）" >&2; exit 1; }
+    LAST_CODE=$CODE
+    if [ "$CODE" = "200" ]; then PLATFORM=$P; break; fi
+  done
+  [ -n "$PLATFORM" ] || {
+    echo "    拉不到 manifest：HTTP $LAST_CODE（试过 $PLATFORMS）—— 上游可能又改了 platform 名" >&2
+    exit 1; }
   VERSION=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$TMP/manifest.json")
   URL=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["url"])' "$TMP/manifest.json")
   SHA=$("$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha512"])' "$TMP/manifest.json")
-  echo "    version=$VERSION"
+  echo "    version=$VERSION  platform=$PLATFORM"
 
   say "2/7 下载并校验"
   curl -fL --retry 3 -o "$TMP/agy.tar.gz" "$URL"
@@ -95,6 +108,53 @@ PYEOF
 )
   [ "$ACTUAL" = "$SHA" ] || { echo "校验失败，放弃安装" >&2; exit 1; }
   tar -xzf "$TMP/agy.tar.gz" -C "$TMP" antigravity
+
+  # 2.5/7 构建类型检查 —— 上游 1.6.x 起 Linux 构建改成动态链接 glibc，需要
+  # /lib/ld-linux-aarch64.so.1；鸿蒙只有 musl loader，装了也跑不起来（exec 报
+  # "cannot execute: required file not found"，rc=126/127）。提前拦住，别等冒烟失败再回滚。
+  say "2.5/7 检查构建能否在本机执行"
+  set +e
+  "$PY" - "$TMP/antigravity" <<'PYEOF'
+import os, struct, sys
+with open(sys.argv[1], 'rb') as f:
+    hdr = f.read(64)
+    if hdr[:4] != b'\x7fELF' or hdr[4] != 2:
+        sys.exit(1)
+    phoff = struct.unpack_from('<Q', hdr, 0x20)[0]
+    phentsize = struct.unpack_from('<H', hdr, 0x36)[0]
+    phnum = struct.unpack_from('<H', hdr, 0x38)[0]
+    f.seek(phoff)
+    interp = None
+    for _ in range(phnum):
+        ph = f.read(phentsize)
+        if len(ph) < 40 or struct.unpack_from('<I', ph, 0)[0] != 3:
+            continue
+        off = struct.unpack_from('<Q', ph, 8)[0]
+        size = struct.unpack_from('<Q', ph, 32)[0]
+        f.seek(off)
+        interp = f.read(size).split(b'\0')[0].decode('utf-8', 'replace')
+        break
+if interp is None:
+    print("    静态链接：可以")
+    sys.exit(0)
+print("    动态链接：解释器 %s" % interp)
+sys.exit(0 if os.path.exists(interp) else 2)
+PYEOF
+  HRC=$?
+  set -e
+  case "$HRC" in
+    0) ;;
+    2)
+      echo "    ✗ 该构建动态链接，本机没有它需要的解释器 → 跑不起来。" >&2
+      echo "      上游 1.6.x 起把 Linux 构建从静态 musl 换成了动态 glibc；鸿蒙只有 musl loader。" >&2
+      echo "      已放弃升级，保留当前版本。" >&2
+      "$RM" -rf "$TMP"
+      exit 1 ;;
+    *)
+      echo "    ✗ 无法识别构建类型（rc=$HRC），放弃升级" >&2
+      "$RM" -rf "$TMP"
+      exit 1 ;;
+  esac
 
   say "3/7 打内核版本补丁"
   "$PY" "$HERE/repatch.py" "$TMP/antigravity" "$TMP/agy.patched"
@@ -135,8 +195,8 @@ PYEOF
   RC=$?
   set -e
   case "$RC" in
-    159|126)
-      echo "    冒烟失败：rc=$RC（159=SIGSYS 撞 seccomp，126=未签名）" >&2
+    159|126|127)
+      echo "    冒烟失败：rc=$RC（159=SIGSYS 撞 seccomp，126/127=未签名或缺少动态加载器）" >&2
       if [ -f "$AGY_DIR/agy.prev" ]; then
         mv -f "$AGY_DIR/agy.prev" "$AGY_DIR/agy"
         echo "    已回滚到上一个可用版本：$("$AGY_DIR/agy" --version 2>/dev/null || echo '?')" >&2

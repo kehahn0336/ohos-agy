@@ -82,7 +82,7 @@ bash scripts/verify.sh           # 六项本地自检
 
 `install.sh` 依次做：
 
-1. 按 manifest 拉 `linux_arm64_musl` 版 agy，校验 SHA-512
+1. 按 manifest 拉 `linux_arm64` 版 agy（旧 platform 名 `linux_arm64_musl` 已 404，脚本两个都试），校验 SHA-512
 2. `scripts/repatch.py` 定位并 NOP 掉内核版本检查（不写死偏移，换版本可用）
 3. `scripts/patch-ns-clone.py` 中和终端沙箱探测里的 `clone(CLONE_NEW*)`（同样不写死偏移）
 4. `binary-sign-tool -selfSign 1` 自签名（鸿蒙要求所有 ELF 带签名）
@@ -194,12 +194,21 @@ ohos-agy/
 
 | agy 版本 | 补丁自动定位 | 对话 / 读写 | 执行命令 | 构建 HAP |
 |---|---|---|---|---|
+| **1.6.4** | — | ❌ 动态 glibc，跑不起来 | — | — |
+| **1.6.1** | ✅（10 个站点） | ✅ 原生（已装） | 未复测 | 未复测 |
 | **1.5.30** | ✅（13 个站点） | ✅ 原生 | ✅ | 未复测 |
 | **1.5.28** | ✅（13 个站点） | ✅ | ✅ | 未复测 |
 | **1.5.18** | ✅ | ✅ | ✅ | 未复测 |
 | **1.5.14** | ✅ | ✅ | ✅ | 未复测（命令执行已测） |
 | **1.5.13** | ✅ | ✅ | ✅ | ✅ `clean` 5.6s + `build` 18.1s |
 | 其他版本 | 预期可用 | — | — | — |
+
+> ⚠️ **2026-12 上游把 Linux 构建换成了动态链接 glibc**（1.6.x 起，platform 也从
+> `linux_arm64_musl` 改成 `linux_arm64`）。该构建需要 `/lib/ld-linux-aarch64.so.1` +
+> `libc.so.6` 等一整套 glibc；鸿蒙只有 musl loader（`/lib/ld-musl-aarch64.so.1`），
+> `exec` 直接 `required file not found`（rc=126/127）。
+> **最后一个能原生跑的静态版是 1.6.1**；`install.sh` 已加构建类型守卫（读 PT_INTERP，
+> 解释器不存在就退出），会在动手前拦下，不会把能用的版本弄坏。
 
 已验证的具体能力（1.5.13 / nextPDF）：
 

@@ -81,7 +81,7 @@ bash scripts/verify.sh              # six local self-checks
 
 `install.sh` does the following:
 
-1. Downloads the `linux_arm64_musl` build via its manifest and verifies SHA-512
+1. Downloads the `linux_arm64` build via its manifest (the old platform name `linux_arm64_musl` now 404s; the script tries both) and verifies SHA-512
 2. Runs `scripts/repatch.py` to locate and NOP the kernel-version checks (no hard-coded offsets)
 3. Runs `scripts/patch-ns-clone.py` to neutralise the terminal-sandbox probe's `clone(CLONE_NEW*)` (also offset-free)
 4. Self-signs with `binary-sign-tool -selfSign 1` (HarmonyOS requires a signature on every ELF)
@@ -190,12 +190,22 @@ Both patchers locate their patch points by string / instruction pattern rather t
 
 | agy version | Auto-located patch | Chat / file I/O | Shell commands | HAP build |
 |---|---|---|---|---|
+| **1.6.4** | — | ❌ dynamic glibc, cannot run | — | — |
+| **1.6.1** | ✅ (10 sites) | ✅ native (installed) | not re-tested | not re-tested |
 | **1.5.30** | ✅ (13 sites) | ✅ native | ✅ | not re-tested |
 | **1.5.28** | ✅ (13 sites) | ✅ | ✅ | not re-tested |
 | **1.5.18** | ✅ | ✅ | ✅ | not re-tested |
 | **1.5.14** | ✅ | ✅ | ✅ | not re-tested (commands verified) |
 | **1.5.13** | ✅ | ✅ | ✅ | ✅ `clean` 5.6s + `build` 18.1s |
 | others | expected | — | — | — |
+
+> ⚠️ **2026-12: upstream switched the Linux build to a dynamically linked glibc binary**
+> (1.6.x, and the platform name changed from `linux_arm64_musl` to `linux_arm64`).
+> That build needs `/lib/ld-linux-aarch64.so.1` plus `libc.so.6` and friends; HarmonyOS
+> only ships the musl loader (`/lib/ld-musl-aarch64.so.1`), so `exec` fails with
+> `required file not found` (rc=126/127). **The last natively runnable static build is
+> 1.6.1.** `install.sh` now has a build-type guard (reads PT_INTERP and aborts if the
+> interpreter does not exist), so it will refuse before touching a working install.
 
 Verified in detail (1.5.13 / nextPDF):
 

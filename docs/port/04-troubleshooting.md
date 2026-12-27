@@ -11,7 +11,9 @@
 | `Permission denied` 直接执行任何 ELF | 126 | 该 ELF 没签名 | `binary-sign-tool sign -selfSign 1` |
 | `缺少 binary-sign-tool`（安装脚本直接退出） | 1 | **系统 OTA 后 `/data/service/hnp/bin` 被重写**，工具被移除（2026-11-26 实测） | **工具没消失，搬到了 SDK 里**：`/data/service/hnp/hmos-clt.org/*/sdk/default/openharmony/toolchains/lib/binary-sign-tool`（脚本已自动发现）；也可 `BINARY_SIGN_TOOL=/path bash scripts/install.sh --force`。注意别拷到 `~/opt/bin`，该工具自身未签名，出了 SDK 目录就 `Operation not permitted` |
 | `timeout: exec ...: Operation not permitted` | 126 | 二进制放在 `/tmp` 下 | 移到 `$HOME/**` 再执行 |
-| `exec format error` | 126 | 架构不对（下了 x86 版） | 用 `linux_arm64_musl` manifest |
+| `exec format error` | 126 | 架构不对（下了 x86 版） | 用 `linux_arm64` manifest（2026-12 起；旧名 `linux_arm64_musl` 已 404） |
+| `cannot execute: required file not found` | 126 / 127 | 上游 2026-12（1.6.x 起）把 Linux 构建从**静态 musl 换成动态 glibc**，需要 `/lib/ld-linux-aarch64.so.1`（以及 `libc.so.6`/`libm.so.6`/`libpthread.so.0`/`libdl.so.2`/`librt.so.1`/`libresolv.so.2`），鸿蒙只有 musl loader | 留在最后一个**静态**版（1.6.1）。`install.sh` 已加构建类型守卫（读 PT_INTERP，解释器不存在就退出），会在动手前拦下；想继续往上走需要自带 glibc 运行时（未做） |
+| `check-update.sh` 报 `HTTP 404` | 2 | 上游改了 platform 名（2026-12：`linux_arm64_musl` → `linux_arm64`） | 脚本已按 `linux_arm64` → `linux_arm64_musl` 顺序都试；两个都 404 说明上游又改名了 |
 | `Signal 31 (core dumped)` / 退出码 159，**且 `--version` 正常** | 159 | agy ≥ **1.5.30** 启动时无条件探测 OS 终端沙箱，Linux 上靠 unprivileged user namespace → `clone(CLONE_NEWUSER\|CLONE_NEWPID\|CLONE_NEWNS\|CLONE_NEWUTS\|…)` 被鸿蒙沙箱 `SECCOMP_RET_KILL_PROCESS` 直接杀掉（不投递信号，agy 的降级分支没机会跑）。这在标准 Linux 上完全合法，是移植层的兼容缺口，不是上游 bug | 重跑 `bash scripts/install.sh --force`（会打 `patch-ns-clone.py`）。手动验证：`python3 -c "print('OHOS-AGY-NS-CLONE-NEUTRAL' in open('$HOME/opt/agy/agy','rb').read())"` 应为 `True`。兜底：`AGY_USE_QEMU=1 agy ...`（需 `~/opt/bin/qemu-aarch64`，启动慢几秒） |
 | `Eligibility check failed ... EOF` | 1 | 网络到 `*.googleapis.com` 抖动 | 直接重试，与移植无关 |
 | 命令“执行了”但无输出 | 0 | headless 下工具被软拒绝 | 确认带了 `--dangerously-skip-permissions` |
@@ -89,9 +91,12 @@ ls -t ~/.gemini/antigravity-cli/log/*.log | head -1 | xargs grep -n "Terminal sa
 - `ptrace` 被禁（`PTRACE_TRACEME` → EACCES），不能用 strace/gdb
 - `hilog` 在应用沙箱里读不到内容（输出 0 行）
 - 用户区 `$HOME` 是 hmdfs：**不支持 symlink**（npm 需 `--no-bin-links`）
-- agy 的**后台自更新产物是动态链接**的（`linux_arm64_musl`），在应用沙箱里找不到
-  `ld-musl-aarch64.so.1`，`exec` 直接 `No such file or directory`（rc=127）。
-  `install.sh` 走 manifest 拿的是**静态**构建，所以升级只能走 `install.sh --force`，
-  别用 `agy update` / 后台自更新。
+- agy 的**后台自更新产物是动态链接**的，且 2026-12 起官方 manifest 的 linux 构建
+  （`linux_arm64`，1.6.2+）也变成动态链接 glibc —— 在应用沙箱里找不到
+  `ld-linux-aarch64.so.1`（只有 `/lib/ld-musl-aarch64.so.1`），`exec` 直接
+  `required file not found`（rc=126/127）。`install.sh` 的构建类型守卫会拦下这种包。
+  升级只能走 `install.sh --force`，别用 `agy update` / 后台自更新。
+- manifest platform 名：2026-12 之前是 `linux_arm64_musl`，之后是 `linux_arm64`
+  （旧名 404）。脚本两个都试。
 - 执行段是 **R+E 不可写**：往里塞探针/跳板时不能用固定 scratch buffer（会 SEGV_ACCERR，
   `sigcode=2`）。要写东西只能找 `.bss`（如 `__libc_freeres_ptrs`）或用栈。
