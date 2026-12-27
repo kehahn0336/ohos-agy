@@ -190,7 +190,7 @@ Both patchers locate their patch points by string / instruction pattern rather t
 
 | agy version | Auto-located patch | Chat / file I/O | Shell commands | HAP build |
 |---|---|---|---|---|
-| **1.6.4** | — | ❌ dynamic glibc, cannot run | — | — |
+| **1.6.4** | ✅ (Go func patches) | ✅ glibc mode (bundled glibc + ld.so shim) | ✅ | not re-tested |
 | **1.6.1** | ✅ (10 sites) | ✅ native (installed) | not re-tested | not re-tested |
 | **1.5.30** | ✅ (13 sites) | ✅ native | ✅ | not re-tested |
 | **1.5.28** | ✅ (13 sites) | ✅ | ✅ | not re-tested |
@@ -202,10 +202,16 @@ Both patchers locate their patch points by string / instruction pattern rather t
 > ⚠️ **2026-12: upstream switched the Linux build to a dynamically linked glibc binary**
 > (1.6.x, and the platform name changed from `linux_arm64_musl` to `linux_arm64`).
 > That build needs `/lib/ld-linux-aarch64.so.1` plus `libc.so.6` and friends; HarmonyOS
-> only ships the musl loader (`/lib/ld-musl-aarch64.so.1`), so `exec` fails with
-> `required file not found` (rc=126/127). **The last natively runnable static build is
-> 1.6.1.** `install.sh` now has a build-type guard (reads PT_INTERP and aborts if the
-> interpreter does not exist), so it will refuse before touching a working install.
+> only ships the musl loader (`/lib/ld-musl-aarch64.so.1`), so plain `exec` fails with
+> `required file not found` (rc=126/127).
+>
+> **`install.sh` now handles it**: on a dynamic build it switches to "glibc mode" —
+> downloads the Debian arm64 `libc6`, extracts 7 libs, patches ld.so with an **mmap
+> shim** (the sandbox rejects PROT_EXEC on file mappings, so "map file -> mprotect"
+> becomes "anonymous map -> pread copy -> mprotect"; anonymous mprotect to R|X is
+> allowed) and makes `rseq` fake-succeed in ld.so/libc. The launcher then runs
+> `ld.so --library-path <glibc dir> agy` natively, no qemu involved.
+> **The last static build is 1.6.1** (still uses the old static path).
 
 Verified in detail (1.5.13 / nextPDF):
 

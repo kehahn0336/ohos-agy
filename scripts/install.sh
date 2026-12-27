@@ -44,8 +44,19 @@ BASE="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
 # （同时把构建从静态 musl 换成了动态 glibc，见 docs/port/04）。两个都试，优先新的。
 PLATFORMS="linux_arm64 linux_arm64_musl"
 PLATFORM=""
+# 动态链接（1.6.4+）时的 glibc 运行时来源：Debian bookworm arm64 libc6
+GLIBC_URL="http://deb.debian.org/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb"
 
 say() { printf '\033[1m==> %s\033[0m\n' "$1"; }
+
+# 跑 agy：glibc 模式走自带的 ld.so；静态模式直接 exec
+run_agy() {
+  if [ -x "$AGY_DIR/glibc/ld-linux.so" ]; then
+    "$AGY_DIR/glibc/ld-linux.so" --library-path "$AGY_DIR/glibc" "$AGY_DIR/agy" "$@"
+  else
+    "$AGY_DIR/agy" "$@"
+  fi
+}
 
 if [ -z "$SIGN" ]; then
   cat >&2 <<'EOF'
@@ -73,7 +84,7 @@ fi
 [ -x "$PY" ]   || { echo "缺少 python3" >&2; exit 1; }
 
 if [ -x "$AGY_DIR/agy" ] && [ "$FORCE" != "--force" ]; then
-  say "已存在 $AGY_DIR/agy（$("$AGY_DIR/agy" --version 2>/dev/null || echo '?')）"
+  say "已存在 $AGY_DIR/agy（$(run_agy --version 2>/dev/null || echo '?')）"
   echo "要覆盖重装请加 --force"
 else
   say "1/7 查询最新版本"
@@ -135,52 +146,88 @@ with open(sys.argv[1], 'rb') as f:
         interp = f.read(size).split(b'\0')[0].decode('utf-8', 'replace')
         break
 if interp is None:
-    print("    静态链接：可以")
+    print("    静态链接")
     sys.exit(0)
-print("    动态链接：解释器 %s" % interp)
-sys.exit(0 if os.path.exists(interp) else 2)
+print("    动态链接（PT_INTERP=%s）" % interp)
+sys.exit(2)
 PYEOF
   HRC=$?
   set -e
   case "$HRC" in
-    0) ;;
-    2)
-      echo "    ✗ 该构建动态链接，本机没有它需要的解释器 → 跑不起来。" >&2
-      echo "      上游 1.6.x 起把 Linux 构建从静态 musl 换成了动态 glibc；鸿蒙只有 musl loader。" >&2
-      echo "      已放弃升级，保留当前版本。" >&2
-      "$RM" -rf "$TMP"
-      exit 1 ;;
+    0) MODE=static ;;
+    2) MODE=glibc ;;
     *)
       echo "    ✗ 无法识别构建类型（rc=$HRC），放弃升级" >&2
       "$RM" -rf "$TMP"
       exit 1 ;;
   esac
 
+  if [ "$MODE" = glibc ]; then
+    # 上游 1.6.x 起 Linux 构建是动态链接 glibc；鸿蒙只有 musl loader。
+    # 自带一份 Debian glibc（libc6 个把 MB），并打两个补丁让 ld.so 能在鸿蒙沙箱里干活：
+    #   - patch-glibc.py：ld.so 的 mmap 包装改成「匿名内存 + 拷贝 + mprotect」垫片；
+    #                     rseq(293)（seccomp 黑名单）假成功
+    say "2.6/7 取 glibc 运行时（Debian bookworm arm64）"
+    curl -fsSL --retry 3 -o "$TMP/libc6.deb" "$GLIBC_URL"
+    "$PY" "$HERE/fetch-glibc.py" "$TMP/libc6.deb" "$TMP/glibc"
+    "$PY" "$HERE/patch-glibc.py" \
+      "$TMP/glibc/ld-linux-aarch64.so.1" "$TMP/glibc/libc.so.6" \
+      "$TMP/glibc/ld.patched" "$TMP/glibc/libc.patched"
+    mv -f "$TMP/glibc/ld.patched" "$TMP/glibc/ld-linux-aarch64.so.1"
+    mv -f "$TMP/glibc/libc.patched" "$TMP/glibc/libc.so.6"
+    "$SIGN" sign -inFile "$TMP/glibc/ld-linux-aarch64.so.1" \
+      -outFile "$TMP/glibc/ld-linux.so" -selfSign "1" >/dev/null
+    chmod +x "$TMP/glibc/ld-linux.so"
+    "$RM" -f "$TMP/glibc/ld-linux-aarch64.so.1"
+  fi
+
   say "3/7 打内核版本补丁"
   "$PY" "$HERE/repatch.py" "$TMP/antigravity" "$TMP/agy.patched"
 
-  # agy >= 1.5.30 启动时会无条件探测 OS 终端沙箱，Linux 上靠 unprivileged user
-  # namespace，于是发 clone(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWUTS|...)。
-  # 鸿蒙沙箱对「创建 namespace」是 SECCOMP_RET_KILL_PROCESS —— 直接杀进程、不投递
-  # 信号，agy 的降级分支（Terminal sandbox unavailable）没机会跑 → rc=159。
-  # 这里把那次 clone 的 syscall 号换成未知号 1000，让内核返回 ENOSYS，agy 就能
-  # 正常走降级路径。1.5.28 没有这条探测路径，打了也无害。
-  say "4/7 中和命名空间 clone（终端沙箱探测）"
+  # 终端沙箱探测（agy >= 1.5.30 起无条件执行）：Linux 上靠 unprivileged user
+  # namespace → clone(CLONE_NEWUSER|NEWPID|NEWNS|NEWUTS|...)，鸿蒙沙箱对此是
+  # SECCOMP_RET_KILL_PROCESS（直接杀进程 → rc=159，降级分支没机会跑）。
+  # 首选「Go 函数级补丁」：把 exebox.Availability 改成 return false（沙箱直接判不可用，
+  # 不再发 clone），顺带把 updater.triggerUpdateShared 改成 return 1 关自更新。
+  # 名字找不到时退回 svc 站点方式（patch-ns-clone.py）。
+  say "4/7 关掉终端沙箱探测 + 自更新（Go 函数级补丁）"
   set +e
-  "$PY" "$HERE/patch-ns-clone.py" "$TMP/agy.patched" "$TMP/agy.ns"
-  NS_RC=$?
+  "$PY" "$HERE/patch-go-func.py" "$TMP/agy.patched" "$TMP/agy.final"
+  GF_RC=$?
   set -e
-  case "$NS_RC" in
-    0) ;;
-    3) echo "    警告：没找到可中和的 clone 站点（该版本可能不需要）；冒烟失败会自动回滚" >&2 ;;
-    *) echo "    patch-ns-clone.py 出错（rc=$NS_RC），放弃安装" >&2; exit 1 ;;
-  esac
+  if [ "$GF_RC" != 0 ]; then
+    if [ "$GF_RC" = 3 ]; then
+      echo "    函数名对不上，退回 svc 站点方式…"
+    else
+      echo "    patch-go-func.py 出错（rc=$GF_RC），放弃安装" >&2; exit 1
+    fi
+    set +e
+    "$PY" "$HERE/patch-ns-clone.py" "$TMP/agy.patched" "$TMP/agy.final"
+    NS_RC=$?
+    set -e
+    case "$NS_RC" in
+      0) ;;
+      3) echo "    警告：两种补丁都没打上（该版本可能不需要）；冒烟失败会自动回滚" >&2 ;;
+      *) echo "    patch-ns-clone.py 出错（rc=$NS_RC），放弃安装" >&2; exit 1 ;;
+    esac
+  fi
 
   say "5/7 自签名"
-  "$SIGN" sign -inFile "$TMP/agy.ns" -outFile "$TMP/agy.signed" -selfSign "1" >/dev/null
+  "$SIGN" sign -inFile "$TMP/agy.final" -outFile "$TMP/agy.signed" -selfSign "1" >/dev/null
   mkdir -p "$AGY_DIR"
-  # 备份当前可用版本，冒烟失败时回滚
+  # 备份当前可用版本（agy + glibc 目录），冒烟失败时回滚
   [ -x "$AGY_DIR/agy" ] && cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.prev"
+  "$RM" -rf "$AGY_DIR/glibc.prev"
+  [ -d "$AGY_DIR/glibc" ] && cp -rf "$AGY_DIR/glibc" "$AGY_DIR/glibc.prev"
+  # 切换模式：glibc 模式铺 glibc 目录；static 模式清掉它（launcher 按目录是否存在判断）
+  if [ "$MODE" = glibc ]; then
+    "$RM" -rf "$AGY_DIR/glibc"
+    mkdir -p "$AGY_DIR/glibc"
+    cp -f "$TMP/glibc/"* "$AGY_DIR/glibc/"
+    chmod +x "$AGY_DIR/glibc/ld-linux.so"
+  else
+    "$RM" -rf "$AGY_DIR/glibc"
+  fi
   cp "$TMP/agy.signed" "$AGY_DIR/agy.new"
   chmod +x "$AGY_DIR/agy.new"
   mv "$AGY_DIR/agy.new" "$AGY_DIR/agy"
@@ -191,7 +238,7 @@ PYEOF
   # 假模型会让 agy 以 rc=1 报 "invalid model selection"，那属于正常。
   say "5.5/7 冒烟测试（不耗额度）"
   set +e
-  "$AGY_DIR/agy" -p "ping" --model __ohos_smoke__ >/dev/null 2>&1
+  run_agy -p "ping" --model __ohos_smoke__ >/dev/null 2>&1
   RC=$?
   set -e
   case "$RC" in
@@ -199,7 +246,9 @@ PYEOF
       echo "    冒烟失败：rc=$RC（159=SIGSYS 撞 seccomp，126/127=未签名或缺少动态加载器）" >&2
       if [ -f "$AGY_DIR/agy.prev" ]; then
         mv -f "$AGY_DIR/agy.prev" "$AGY_DIR/agy"
-        echo "    已回滚到上一个可用版本：$("$AGY_DIR/agy" --version 2>/dev/null || echo '?')" >&2
+        "$RM" -rf "$AGY_DIR/glibc"
+        [ -d "$AGY_DIR/glibc.prev" ] && cp -rf "$AGY_DIR/glibc.prev" "$AGY_DIR/glibc"
+        echo "    已回滚到上一个可用版本：$(run_agy --version 2>/dev/null || echo '?')" >&2
       else
         echo "    没有可回滚的旧版本" >&2
       fi
@@ -209,6 +258,7 @@ PYEOF
     *)
       cp -f "$AGY_DIR/agy" "$AGY_DIR/agy.good"
       [ -f "$AGY_DIR/agy.prev" ] && "$RM" -f "$AGY_DIR/agy.prev"
+      "$RM" -rf "$AGY_DIR/glibc.prev"
       echo "    OK（rc=$RC）"
       ;;
   esac
@@ -256,6 +306,6 @@ else
   echo "    ~/.zshrc 已有 opt/bin，跳过"
 fi
 
-say "完成：$("$AGY_DIR/agy" --version 2>/dev/null || echo '版本读取失败')"
+say "完成：$(run_agy --version 2>/dev/null || echo '版本读取失败')"
 echo "新开终端或执行 'exec zsh'，然后直接敲 agy"
 echo "冒烟测试：agy -p \"运行 echo ok 并告诉我输出\""

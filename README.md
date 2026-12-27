@@ -167,7 +167,10 @@ ohos-agy/
 │   ├── check-update.sh
 │   ├── verify.sh
 │   ├── repatch.py            # 按字符串自动定位：NOP 掉内核版本检查
-│   ├── patch-ns-clone.py     # 按指令模式自动定位：中和 clone(CLONE_NEW*)
+│   ├── patch-ns-clone.py     # 按指令模式自动定位：中和 clone(CLONE_NEW*)（回退方案）
+│   ├── patch-go-func.py      # 按 Go 函数名打补丁：exebox.Availability / updater
+│   ├── fetch-glibc.py        # 从 Debian libc6 deb 解出 glibc 运行时
+│   ├── patch-glibc.py        # 给 ld.so 打 mmap 垫片 + rseq 假成功（glibc 模式）
 │   └── probe_seccomp.py      # 枚举本机被 seccomp 拦截的 syscall
 ├── templates/
 │   ├── agy.launcher.sh
@@ -194,7 +197,7 @@ ohos-agy/
 
 | agy 版本 | 补丁自动定位 | 对话 / 读写 | 执行命令 | 构建 HAP |
 |---|---|---|---|---|
-| **1.6.4** | — | ❌ 动态 glibc，跑不起来 | — | — |
+| **1.6.4** | ✅（Go 函数级补丁） | ✅ glibc 模式（自带 glibc + ld.so 垫片） | ✅ | 未复测 |
 | **1.6.1** | ✅（10 个站点） | ✅ 原生（已装） | 未复测 | 未复测 |
 | **1.5.30** | ✅（13 个站点） | ✅ 原生 | ✅ | 未复测 |
 | **1.5.28** | ✅（13 个站点） | ✅ | ✅ | 未复测 |
@@ -206,9 +209,14 @@ ohos-agy/
 > ⚠️ **2026-12 上游把 Linux 构建换成了动态链接 glibc**（1.6.x 起，platform 也从
 > `linux_arm64_musl` 改成 `linux_arm64`）。该构建需要 `/lib/ld-linux-aarch64.so.1` +
 > `libc.so.6` 等一整套 glibc；鸿蒙只有 musl loader（`/lib/ld-musl-aarch64.so.1`），
-> `exec` 直接 `required file not found`（rc=126/127）。
-> **最后一个能原生跑的静态版是 1.6.1**；`install.sh` 已加构建类型守卫（读 PT_INTERP，
-> 解释器不存在就退出），会在动手前拦下，不会把能用的版本弄坏。
+> 直接 `exec` 会 `required file not found`（rc=126/127）。
+>
+> **`install.sh` 已支持**：检测到动态构建时自动走「glibc 模式」——
+> 下载 Debian arm64 的 `libc6` 解出 7 个库，给 ld.so 打 **mmap 垫片**（沙箱不允许对文件映射
+> 做 PROT_EXEC，就把「map 文件→mprotect」换成「匿名内存→pread 拷贝→mprotect」，匿名内存
+> mprotect 到 R|X 是允许的）、给 ld.so/libc 的 `rseq` 打「假成功」，启动器改用
+> `ld.so --library-path <glibc 目录> agy`。原生运行、不用 qemu。
+> **最后一个静态版是 1.6.1**（仍走原来的静态路径）。
 
 已验证的具体能力（1.5.13 / nextPDF）：
 

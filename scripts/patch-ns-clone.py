@@ -68,7 +68,7 @@ NR_BOGUS = 1000
 NS_MASK = 0x34020000               # CLONE_NEWNS|CLONE_NEWUTS|CLONE_NEWUSER|CLONE_NEWPID
 MARKER = b"OHOS-AGY-NS-CLONE-NEUTRAL\x00"
 
-TRAMP_LEN = 56
+TRAMP_LEN = 44
 TRAMP_HEAD = [
     0xF103711F,                    # cmp  x8, #220
     0x540000A1,                    # b.ne 2f            (+20)
@@ -81,7 +81,7 @@ TRAMP_HEAD = [
     0xD2807D08,                    # 1: mov  x8, #1000
     0xD4000001,                    # svc  #0
 ]
-TRAMP_TAIL = [0xD61F0200]          # br x16
+# 第 11 个字（+40）是回跳指令：b <site+4>（相对，PIE 安全）
 
 
 def load_sections(buf):
@@ -228,7 +228,9 @@ def main():
         if not (-0x8000000 <= delta < 0x8000000):
             print("  跳过 vaddr=0x%x（b 跳不到冷段，超 ±128MB）" % sv, file=sys.stderr)
             continue
-        words = TRAMP_HEAD + mov_imm64(16, sv + 4) + TRAMP_TAIL
+        back = (sv + 4) - (t_va + 40)
+        assert -0x8000000 <= back < 0x8000000, "b 回跳越界 %s" % hex(sv)
+        words = TRAMP_HEAD + [0x14000000 | ((back >> 2) & 0x3FFFFFF)]
         assert len(words) * 4 == TRAMP_LEN
         buf[t_off:t_off + TRAMP_LEN] = b"".join(struct.pack("<I", w) for w in words)
         buf[soff:soff + 4] = struct.pack("<I", 0x14000000 | ((delta >> 2) & 0x3FFFFFF))

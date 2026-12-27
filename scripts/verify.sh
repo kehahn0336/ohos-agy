@@ -4,10 +4,21 @@
 set -u
 
 AGY="$HOME/opt/agy/agy"
+GLIBC="$HOME/opt/agy/glibc"
+LDSO="$GLIBC/ld-linux.so"
 LAUNCHER="$HOME/opt/bin/agy"
 BASH="$HOME/opt/bin/bash"
 PY=$(command -v python3 2>/dev/null || echo /data/storage/el1/bundle/libs/arm64/python/bin/python3)
 fail=0
+
+# 跑 agy：glibc 模式（1.6.4+）走自带的 ld.so；静态模式直接 exec
+run_agy() {
+  if [ -x "$LDSO" ]; then
+    "$LDSO" --library-path "$GLIBC" "$AGY" "$@"
+  else
+    "$AGY" "$@"
+  fi
+}
 
 ok()   { printf '  \033[32mOK\033[0m   %s\n' "$1"; }
 bad()  { printf '  \033[31mFAIL\033[0m %s\n' "$1"; fail=$((fail+1)); }
@@ -16,7 +27,7 @@ warn() { printf '  \033[33mWARN\033[0m %s\n' "$1"; }
 echo "[1] 二进制"
 [ -x "$AGY" ] && ok "$AGY 存在" || bad "$AGY 不存在，先跑 scripts/install.sh"
 
-VER=$("$AGY" --version 2>&1 | tail -1)
+VER=$(run_agy --version 2>&1 | tail -1)
 case "$VER" in
   [0-9]*) ok "版本 $VER" ;;
   *) bad "版本读取失败：$VER（很可能是补丁没打，见 docs/01）" ;;
@@ -60,23 +71,24 @@ else
   warn "没有 llvm-objdump，跳过"
 fi
 
-echo "[5] 命名空间 clone 中和"
-if "$PY" - "$AGY" <<'PYEOF'
-import sys
-try:
-    with open(sys.argv[1], 'rb') as f:
-        sys.exit(0 if b"OHOS-AGY-NS-CLONE-NEUTRAL" in f.read() else 1)
-except OSError:
-    sys.exit(2)
-PYEOF
-then
-  ok "已中和（找到 marker）"
+echo "[5] 冒烟（不耗额度）"
+if [ -x "$LDSO" ]; then
+  ok "glibc 模式：$LDSO 存在（数据目录 $GLIBC）"
 else
-  warn "没有 marker —— agy >= 1.5.30 原生 -p 会 rc=159；重跑 bash scripts/install.sh --force"
+  ok "静态模式"
 fi
+run_agy -p "ping" --model __ohos_smoke__ >/dev/null 2>&1
+SMOKE=$?
+case "$SMOKE" in
+  0|1) ok "冒烟通过（rc=$SMOKE，1=invalid model 属正常）" ;;
+  159) bad "冒烟 rc=159（SIGSYS）—— 沙箱探测补丁没生效，重跑 install.sh --force" ;;
+  126|127) bad "冒烟 rc=$SMOKE —— 不可执行/缺加载器" ;;
+  *) warn "冒烟 rc=$SMOKE（非预期，但也不是 159/126/127）" ;;
+esac
 
 echo "[6] 登录态"
-if [ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+if [ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ] || \
+   [ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" ]; then
   ok "存在 OAuth token"
 else
   warn "未登录，跑一次 agy（不加参数）走浏览器授权"

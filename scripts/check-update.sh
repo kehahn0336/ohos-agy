@@ -69,8 +69,8 @@ local, latest, plat = sys.argv[1], sys.argv[2], sys.argv[3]
 if key(latest) > key(local):
     print("\n→ 有新版本。")
     if plat != "linux_arm64_musl":
-        print("  ⚠ 注意：%s 是上游 1.6.x 起的**动态链接 glibc** 构建，需要 /lib/ld-linux-aarch64.so.1；" % plat)
-        print("    鸿蒙上只有 musl loader，原生跑不起来。install.sh 会检测到并拒绝升级。")
+        print("  注意：%s 是动态链接 glibc 构建（1.6.x 起）。install.sh 会自动带上" % plat)
+        print("        glibc 运行时 + ld.so 垫片来跑它（原生、不用 qemu）。")
     print("  升级：bash scripts/install.sh --force")
     sys.exit(10)
 print("\n→ 已是最新。")
